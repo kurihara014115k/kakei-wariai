@@ -486,11 +486,15 @@ h1 { text-align:center; color:white; font-size:1.8rem; margin-bottom:8px; text-s
           </table></div>
         </div>
 
-        <div class="result-section-card acct-result-card hidden" id="res-acct">
-          <h2>💸 夫婦別・振込サマリ（期間別・口座別）</h2>
-          <p style="font-size:0.82rem;color:#666;margin-bottom:14px;">夫・妻それぞれが、どの期間にどの口座へいくら振り込む必要があるかをまとめています。振込済みになったらチェックを入れてください（夫婦間で共有・翌月自動リセット）。「明細を表示する」を押すと内訳の項目を確認できます。</p>
-          <div id="transferSummaryBody"></div>
-        </div>
+      <div class="result-section-card acct-result-card hidden" id="res-acct">
+  <h2>💸 夫婦別・振込サマリ（期間別・口座別）</h2>
+  <p style="font-size:0.82rem;color:#666;margin-bottom:14px;">夫・妻それぞれが、どの期間にどの口座へいくら振り込む必要があるかをまとめています。振込済みになったらチェックを入れてください（夫婦間で共有・翌月自動リセット）。「明細を表示する」を押すと内訳の項目を確認できます。</p>
+  <div class="btn-row" style="margin-bottom:14px;">
+    <button class="btn-pdf" onclick="printMonthlyTransferSummary()">🖨️ 夫婦別・今月の振込明細書をPDFとして保存・印刷する</button>
+  </div>
+  <div id="transferSummaryBody"></div>
+</div>
+
 
         <div class="card" id="res-bonus">
           <div id="bonusSummerSection" class="hidden"><h3 style="font-size:0.95rem;color:#e65100;margin-bottom:8px;">🌻 夏のボーナス払い</h3><div style="overflow-x:auto;margin-bottom:24px;"><table class="result-table"><thead><tr><th>費用項目</th><th>金額</th><th>夫の負担</th><th>妻の負担</th></tr></thead><tbody id="bonusSummerBody"></tbody><tfoot><tr class="total-row"><td>夏合計</td><td id="bonusSummerTotal"></td><td id="bonusSummerH" class="husband-amount"></td><td id="bonusSummerW" class="wife-amount"></td></tr></tfoot></table></div></div>
@@ -699,9 +703,10 @@ h1 { text-align:center; color:white; font-size:1.8rem; margin-bottom:8px; text-s
 // ★アプリの現在のバージョン。コードを修正するたびに、この1行の日付・連番を更新してください。
 // 画面とコンソールに表示することで「今見ている画面が本当に最新のコードか」を
 // キャッシュ切り分けの第一手段として確認できるようにする。
-const APP_VERSION = 'v2026.09.13-8';
+const APP_VERSION = 'v2026.09.23-1';
 
 const APP_CHANGELOG = [
+  { v:'v2026.09.23-1', date:'2026-09-23', note:'「💸夫婦別・振込サマリ」に「夫婦別・今月の振込明細書をPDFとして保存・印刷する」ボタンを新設。年間計画PDFで確立済みのwindow.open()による独立印刷専用ウィンドウ方式をそのまま踏襲し、既存のcalcPersonPeriodAccounts()の結果を再利用。今月支払う金額（isDueNowによる絞り込み）・口座情報（支店・種別・番号）・入金期限・繰り越しバッジ・振込済み/未振込の状態を、夫→妻の順でページを分けて出力できるようにした' },
   { v:'v2026.09.13-8', date:'2026-09-13', note:'振込サマリの夫/妻ラベル・期間ラベルのpositon:stickyがタブバーの裏に隠れる不具合を修正。以前「📅年間計画」タブ新設時に懸念していた「タブ5個化によるタブバーの2行折り返し」が実際に発生し、固定値だったtop:50px/96pxが不足していたことが原因。JavaScriptでタブバーの実際の高さを測定してCSS変数(--tab-bar-height)に反映し、sticky位置をcalc()で動的に算出する方式に変更。画面幅やタブ数が今後変わっても再発しない構造にした' },
   { v:'v2026.09.13-7', date:'2026-09-13', note:'「🔗同期状態・共有」カードを入力タブから設定タブへ移動（id: inp-sync→set-sync）。設定タブ内の全カードを並び替え可能にする機能を新設（SET_DEFS・setOrder・kakeiboSetOrderV2をINP_DEFS等と同じ仕組みで追加し、既存4関数[loadOrders/applyOrders/moveOrder/renderOrderSettings]を拡張）。設定タブに以前から残っていたHTMLの構造不整合（孤立したdivとh2）も合わせて修正' },
   { v:'v2026.09.13-6', date:'2026-09-13', note:'年間計画の印刷専用ウィンドウに、元のアプリ画面へ戻るための「✕ 閉じる」ボタン（固定ヘッダーバー）を追加。window.close()が機能しない場合の手動操作案内（フェイルセーフ）も表示するようにした。既存の印刷ボタンは「もう一度、印刷ダイアログを開く」ための補助ボタンとしてデザインを調整' },
@@ -2403,6 +2408,213 @@ function printAnnualPlan(){
   printWin.focus();
 }
 
+// ★夫婦別・今月の振込明細書PDF専用関数。
+// 年間支払い計画PDFで確立した「独立した印刷専用ウィンドウを新規に開く」方式をそのまま踏襲する。
+// calcPersonPeriodAccounts()は計算専用の純粋関数（Firebase等への書き込みを一切行わない）なので、
+// ボタンを押すたびに何度呼び出しても安全。lastCalcResultにはcalcRatios()の戻り値(res)の
+// プロパティがすべて展開（スプレッド）されているため、res自身の代わりにlastCalcResultを
+// そのまま渡しても正しく動作する。
+function printMonthlyTransferSummary(){
+  if(!lastCalcResult){ showToast('先に計算を実行してください'); return; }
+
+  const personAccts = calcPersonPeriodAccounts(
+    lastCalcResult, lastCalcResult.subs, lastCalcResult.ins, lastCalcResult.savs
+  );
+
+  const now = new Date();
+  const printDate = `${now.getFullYear()}年${now.getMonth()+1}月${now.getDate()}日`;
+  const monthTitle = `${now.getFullYear()}年${now.getMonth()+1}月分`;
+
+  const persons = [
+    { key:'h', label:'👨 夫の振込明細書', color:'#667eea', border:'#3949ab' },
+    { key:'w', label:'👩 妻の振込明細書', color:'#f5576c', border:'#c2185b' }
+  ];
+
+  let hasAnyData = false;
+  let bodyHtml = '';
+
+  persons.forEach((p, pIdx) => {
+    const pData = personAccts[p.key];
+    const periodsWithData = TRANSFER_PERIODS.filter(k => Object.keys(pData[k]||{}).length > 0);
+
+    let pGrandTotal = 0;
+    let periodSectionsHtml = '';
+
+    periodsWithData.forEach(periodKey => {
+      const accts = pData[periodKey];
+      const acctNames = Object.keys(accts);
+      const isYearlyPeriod   = (periodKey === 'bonus_summer' || periodKey === 'bonus_winter' || periodKey === 'yearly_lump');
+      const isPeriodicPeriod = (periodKey === 'periodic');
+
+      // 「今月支払う金額」の考え方を既存の振込サマリと統一する。
+      // 月々は元から今月分しか存在しないため、そのまま合計する。
+      // それ以外（夏冬ボーナス・年一括・Nヶ月ごと）は、既存のisDueNow()で
+      // 「期限が今月のもの」「期限を過ぎた繰り越し中のもの」だけに絞り込む。
+      const periodTotal = (periodKey === 'monthly')
+        ? acctNames.reduce((s,a)=>s+accts[a].total,0)
+        : acctNames.reduce((sum,a)=> sum + accts[a].items.filter(isDueNow).reduce((s,it)=>s+it.val,0), 0);
+
+      if(periodTotal <= 0) return; // 今月分が無い期間ブロックはPDFに出さない
+
+      pGrandTotal += periodTotal;
+      hasAnyData = true;
+
+      let acctBlocksHtml = '';
+      acctNames.forEach(acctName => {
+        const acctData = accts[acctName];
+        const dueItems = (periodKey === 'monthly') ? acctData.items : acctData.items.filter(isDueNow);
+        if(dueItems.length === 0) return;
+
+        const acctTotal = dueItems.reduce((s,it)=>s+it.val,0);
+        const info = getAccountInfo(acctName);
+        const infoParts = [
+          info.branch  ? `支店：${info.branch}`   : '',
+          info.accType ? `種別：${info.accType}`  : '',
+          info.number  ? `口座番号：${info.number}` : ''
+        ].filter(Boolean).join('　');
+
+        // 既存のrenderPersonPeriodSummary()と全く同じ判定方法で、
+        // この口座（またはこの期間の項目群）が既に振込済みかどうかを調べる
+        const paid = isPeriodicPeriod
+          ? acctData.items.every(it => it.itemKey && isPeriodicCycleSettled(it.itemKey, it.payYear, it.payMonth, true, true))
+          : isYearlyPeriod
+            ? acctData.items.every(it => it.itemKey && isYearlySettled(it.itemKey, it.payYear, true, true))
+            : isPaid(transferPaidKey(acctName, periodKey, p.key));
+
+        const paidBadge = paid
+          ? `<span style="color:#2e7d32;font-weight:800;font-size:8pt;">✅振込済み</span>`
+          : `<span style="color:#c62828;font-weight:800;font-size:8pt;">未振込</span>`;
+
+        let rowsHtml = '';
+        dueItems.forEach(it=>{
+          const dlabel = dueDateLabel(it.dueDay, it.dueMonth);
+          const carryBadge = it.isCarryover ? `<span style="color:#c62828;font-size:7.5pt;font-weight:800;">［繰越］</span>` : '';
+          rowsHtml += `<tr style="${it.isCarryover?'background:#fff5f5;':''}page-break-inside:avoid;break-inside:avoid;">
+            <td style="border:1px solid #999;padding:6px 8px;">${it.name}<span style="font-size:7.5pt;color:#666;">（${it.category}）</span>${carryBadge}</td>
+            <td style="border:1px solid #999;padding:6px 8px;text-align:center;font-size:8pt;color:#e65100;white-space:nowrap;">${dlabel?`入金期限：${dlabel}`:'—'}</td>
+            <td style="border:1px solid #999;padding:6px 8px;text-align:right;font-weight:700;">${fmt(it.val)}</td>
+          </tr>`;
+        });
+
+        acctBlocksHtml += `<div style="margin-bottom:10px;page-break-inside:avoid;break-inside:avoid;">
+          <div style="background:#fafaff;border:1px solid #ccc;border-left:4px solid ${p.color};padding:7px 10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+            <div>
+              <span style="font-weight:800;font-size:9.5pt;">🏦 ${acctName}</span> ${paidBadge}
+              ${infoParts?`<div style="font-size:7.5pt;color:#666;margin-top:2px;">${infoParts}</div>`:''}
+            </div>
+            <span style="font-size:10pt;font-weight:800;color:${p.border};white-space:nowrap;">振込額：${fmt(acctTotal)}</span>
+          </div>
+          <table style="width:100%;border-collapse:collapse;font-size:8.5pt;">
+            <thead><tr style="background:#f0f0f8;color:#444;">
+              <th style="border:1px solid #999;padding:5px 8px;text-align:left;width:50%;">内訳項目</th>
+              <th style="border:1px solid #999;padding:5px 8px;width:28%;">入金期限</th>
+              <th style="border:1px solid #999;padding:5px 8px;text-align:right;width:22%;">金額</th>
+            </tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>`;
+      });
+
+      periodSectionsHtml += `<div style="margin-bottom:14px;page-break-inside:avoid;break-inside:avoid;">
+        <div style="background:${p.color};color:white;padding:7px 12px;border-radius:6px 6px 0 0;font-weight:800;font-size:9.5pt;display:flex;justify-content:space-between;">
+          <span>${periodLabel(periodKey)}</span><span>小計：${fmt(periodTotal)}</span>
+        </div>
+        <div style="border:1px solid #ddd;border-top:none;border-radius:0 0 6px 6px;padding:8px;">${acctBlocksHtml}</div>
+      </div>`;
+    });
+
+    if(!periodSectionsHtml){
+      periodSectionsHtml = `<div style="padding:16px;color:#888;font-size:9pt;">今月、振り込むべき支払いはありません。</div>`;
+    }
+
+    const pageBreak = (pIdx > 0) ? 'page-break-before:always;break-before:page;' : '';
+    bodyHtml += `<div style="${pageBreak}margin-bottom:24px;">
+      <div style="border-bottom:3px solid ${p.color};padding-bottom:8px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:8px;">
+        <div>
+          <h1 style="font-size:15pt;font-weight:800;color:#333;margin-bottom:2px;">${p.label}（${monthTitle}）</h1>
+          <div style="font-size:8pt;color:#777;">出力日：${printDate}　／　${APP_VERSION}</div>
+        </div>
+        <div style="text-align:right;background:#f5f6ff;border:1px solid ${p.color};border-radius:6px;padding:6px 14px;">
+          <div style="font-size:8pt;color:#555;">今月の振込合計額</div>
+          <div style="font-size:14pt;font-weight:800;color:${p.border};">${fmt(pGrandTotal)}</div>
+        </div>
+      </div>
+      ${periodSectionsHtml}
+    </div>`;
+  });
+
+  if(!hasAnyData){
+    showToast('今月、印刷できる振込データがありません');
+    return;
+  }
+
+  const fullHtml = `<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>${monthTitle} 夫婦別振込明細書</title>
+<style>
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:'Hiragino Sans','Noto Sans JP','Helvetica Neue',sans-serif; color:#222; padding:8mm; padding-top:60px; background:white; }
+  .print-header-bar {
+    position: fixed; top: 0; left: 0; width: 100%;
+    background: #333; color: white;
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 8px 16px; z-index: 1000;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+  }
+  .print-header-bar button {
+    background: #555; color: white; border: 1px solid #777; border-radius: 6px;
+    padding: 6px 16px; font-size: 0.9rem; font-weight: 700; cursor: pointer;
+  }
+  #closeFallback { display:none; font-size:0.75rem; color:#ccc; margin-top:4px; text-align:right; }
+  @media print {
+    body { padding:6mm; padding-top:6mm; }
+    .no-print { display:none !important; }
+  }
+</style>
+</head>
+<body>
+  <div class="print-header-bar no-print">
+    <span style="font-size:0.85rem;font-weight:700;">💸 夫婦別・今月の振込明細書 印刷プレビュー</span>
+    <div style="text-align:right;">
+      <button onclick="tryCloseWindow()">✕ 閉じる</button>
+      <div id="closeFallback">閉じない場合は、タブ切り替え画面から手動で閉じてください</div>
+    </div>
+  </div>
+  <button class="no-print" onclick="window.print()" style="display:block;width:100%;padding:12px;margin-bottom:16px;background:#f0f0f8;color:#4a4a8a;border:2px solid #d0d0e0;border-radius:8px;font-size:1rem;font-weight:700;cursor:pointer;">🖨️ もう一度、印刷ダイアログを開く</button>
+
+  ${bodyHtml}
+
+  <div style="margin-top:14px;font-size:7.5pt;color:#aaa;border-top:1px solid #eee;padding-top:6px;">
+    ※「［繰越］」は入金期限を過ぎている未払いの項目です。「夫婦家計割合計算アプリ」より出力。
+  </div>
+
+  <script>
+    window.onload = function(){
+      setTimeout(function(){ window.print(); }, 600);
+    };
+    function tryCloseWindow(){
+      window.close();
+      setTimeout(function(){
+        const fb = document.getElementById('closeFallback');
+        if(fb) fb.style.display = 'block';
+      }, 300);
+    }
+  <\/script>
+</body>
+</html>`;
+
+  const printWin = window.open('', '_blank');
+  if(!printWin){
+    showToast('⚠️ ポップアップがブロックされました。設定アプリ→Safari→「ポップアップブロック」をオフにしてお試しください。');
+    return;
+  }
+  printWin.document.write(fullHtml);
+  printWin.document.close();
+  printWin.focus();
+}
 
 
 
