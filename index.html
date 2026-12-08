@@ -429,8 +429,10 @@ h1 { text-align:center; color:white; font-size:1.8rem; margin-bottom:8px; text-s
         <div class="card" id="res-summary">
           <h2>👫 夫婦の最終月間負担</h2>
           <div class="summary-grid">
-            <div class="summary-box husband"><div class="name">夫の最終負担</div><div class="amount husband-amount" id="summaryH"></div><div class="breakdown" id="breakdownH"></div><div class="remaining">手取り後の残額：<span id="remainH"></span></div></div>
-            <div class="summary-box wife"><div class="name">妻の最終負担</div><div class="amount wife-amount" id="summaryW"></div><div class="breakdown" id="breakdownW"></div><div class="remaining">手取り後の残額：<span id="remainW"></span></div></div>
+            <div class="summary-box husband"><div class="name">夫の最終負担</div><div class="amount husband-amount" id="summaryH"></div><div class="breakdown" id="breakdownH"></div><div class="remaining"><span id="remainHLabel">手取り後の残額：</span><span id="remainH"></span></div>
+</div>
+            <div class="summary-box wife"><div class="name">妻の最終負担</div><div class="amount wife-amount" id="summaryW"></div><div class="breakdown" id="breakdownW"></div><div class="remaining"><span id="remainWLabel">手取り後の残額：</span><span id="remainW"></span></div>
+</div>
           </div>
         </div>
         <div class="card" id="res-monthly">
@@ -703,9 +705,11 @@ h1 { text-align:center; color:white; font-size:1.8rem; margin-bottom:8px; text-s
 // ★アプリの現在のバージョン。コードを修正するたびに、この1行の日付・連番を更新してください。
 // 画面とコンソールに表示することで「今見ている画面が本当に最新のコードか」を
 // キャッシュ切り分けの第一手段として確認できるようにする。
-const APP_VERSION = 'v2026.09.23-1';
+const APP_VERSION = 'v2026.12.08-2';
 
 const APP_CHANGELOG = [
+  { v:'v2026.12.08-2', date:'2026-12-08', note:'履歴の一覧・詳細・比較に保存時の夏冬ボーナス収入比を反映。履歴一覧の月々合計と比較画面の表示先を修正' },
+　{ v:'v2026.12.08-1', date:'2026-12-08', note:'貯蓄・投資の「由弦（扶養手当）」を、夫のみ／妻のみの選択に応じて対象者の月収から差し引き、収入比・残額・履歴の再計算に反映' },
   { v:'v2026.09.23-1', date:'2026-09-23', note:'「💸夫婦別・振込サマリ」に「夫婦別・今月の振込明細書をPDFとして保存・印刷する」ボタンを新設。年間計画PDFで確立済みのwindow.open()による独立印刷専用ウィンドウ方式をそのまま踏襲し、既存のcalcPersonPeriodAccounts()の結果を再利用。今月支払う金額（isDueNowによる絞り込み）・口座情報（支店・種別・番号）・入金期限・繰り越しバッジ・振込済み/未振込の状態を、夫→妻の順でページを分けて出力できるようにした' },
   { v:'v2026.09.13-8', date:'2026-09-13', note:'振込サマリの夫/妻ラベル・期間ラベルのpositon:stickyがタブバーの裏に隠れる不具合を修正。以前「📅年間計画」タブ新設時に懸念していた「タブ5個化によるタブバーの2行折り返し」が実際に発生し、固定値だったtop:50px/96pxが不足していたことが原因。JavaScriptでタブバーの実際の高さを測定してCSS変数(--tab-bar-height)に反映し、sticky位置をcalc()で動的に算出する方式に変更。画面幅やタブ数が今後変わっても再発しない構造にした' },
   { v:'v2026.09.13-7', date:'2026-09-13', note:'「🔗同期状態・共有」カードを入力タブから設定タブへ移動（id: inp-sync→set-sync）。設定タブ内の全カードを並び替え可能にする機能を新設（SET_DEFS・setOrder・kakeiboSetOrderV2をINP_DEFS等と同じ仕組みで追加し、既存4関数[loadOrders/applyOrders/moveOrder/renderOrderSettings]を拡張）。設定タブに以前から残っていたHTMLの構造不整合（孤立したdivとh2）も合わせて修正' },
@@ -1358,6 +1362,130 @@ async function toggleTransferPaid(acct, period, person, checked, cbEl){
     ? `✅ ${acct}（${periodLabel(period)}・${personLabel}分）を振込済みにしました`
     : `↩ ${acct}（${periodLabel(period)}・${personLabel}分）を未振込に戻しました`);
 }
+
+// 貯蓄・投資管理の「由弦（扶養手当）」を使い、
+// 選択された人の月収から手当額を差し引く。
+// requireItem=true：現在の入力。項目が見つからなければ計算を止める。
+// requireItem=false：履歴。項目がない古い履歴は手当0円として扱う。
+function getIncomesAfterAllowance(data, requireItem){
+  const parseIncome = value => {
+    const text = value == null ? '' : String(value).trim();
+    return text === '' ? 0 : Number(text);
+  };
+
+  const originalH = parseIncome(data && data.h);
+  const originalW = parseIncome(data && data.w);
+
+  if(
+    !Number.isFinite(originalH) || originalH < 0 ||
+    !Number.isFinite(originalW) || originalW < 0
+  ){
+    return { ok:false, message:'夫婦の月収を確認してください。' };
+  }
+
+  // Firebaseの配列形式・オブジェクト形式の両方に対応。
+  const savings = toArray(data && data.savs);
+
+  // 全角・半角の括弧と空白の違いを吸収する。
+  const normalizeName = value =>
+    String(value || '').normalize('NFKC').replace(/\s+/g, '');
+
+  const targetName = normalizeName('由弦（扶養手当）');
+  const matches = savings.filter(item =>
+    item && normalizeName(item.name) === targetName
+  );
+
+  if(matches.length === 0){
+    if(requireItem){
+      return {
+        ok:false,
+        message:'貯蓄・投資管理に「由弦（扶養手当）」が見つかりません。項目名を確認してください。'
+      };
+    }
+
+    return {
+      ok:true,
+      hIncome:originalH,
+      wIncome:originalW,
+      allowance:0,
+      deductFrom:''
+    };
+  }
+
+  if(matches.length > 1){
+    return {
+      ok:false,
+      message:'「由弦（扶養手当）」が複数あります。1件にしてください。'
+    };
+  }
+
+  const item = matches[0];
+
+  if(item.cycle !== 'monthly'){
+    return {
+      ok:false,
+      message:'「由弦（扶養手当）」のサイクルを「毎月」にしてください。'
+    };
+  }
+
+  if(item.payer !== 'husband' && item.payer !== 'wife'){
+    return {
+      ok:false,
+      message:'「由弦（扶養手当）」は「夫のみ」または「妻のみ」を選択してください。'
+    };
+  }
+
+  if(String(item.includeInFinal) !== 'false'){
+    return {
+      ok:false,
+      message:'二重計上を防ぐため「由弦（扶養手当）」を「最終負担に含めない」にしてください。'
+    };
+  }
+
+  const amountText = item.amount == null
+    ? ''
+    : String(item.amount).trim();
+
+  // 項目はあるのに金額が空欄の場合、0円と誤認しないよう通知する。
+  if(amountText === ''){
+    return {
+      ok:false,
+      message:'「由弦（扶養手当）」の金額を入力してください。'
+    };
+  }
+
+  const allowance = Number(amountText);
+
+  if(!Number.isFinite(allowance) || allowance < 0){
+    return {
+      ok:false,
+      message:'「由弦（扶養手当）」の金額を確認してください。'
+    };
+  }
+
+  const deductFrom = item.payer === 'husband' ? 'h' : 'w';
+  const targetIncome = deductFrom === 'h' ? originalH : originalW;
+
+  if(allowance > targetIncome){
+    return {
+      ok:false,
+      message:'「由弦（扶養手当）」が控除先の月収を超えています。'
+    };
+  }
+
+  return {
+    ok:true,
+    hIncome:deductFrom === 'h'
+      ? originalH - allowance
+      : originalH,
+    wIncome:deductFrom === 'w'
+      ? originalW - allowance
+      : originalW,
+    allowance,
+    deductFrom
+  };
+}
+
 
 function getFormData(){
   const rows=[],subs=[],ins=[],savs=[];
@@ -3029,14 +3157,53 @@ function calcPersonPeriodAccounts(res, subs, ins, savs){
 
 
 function calculate(autoSwitch=true){
-  const hIncome=parseFloat(document.getElementById('husbandIncome').value)||0;
-  const wIncome=parseFloat(document.getElementById('wifeIncome').value)||0;
+  const fd=getFormData();
+  const incomeResult=getIncomesAfterAllowance(fd, true);
+
+  // 計算できないとき、古い結果を最新の結果と誤認しないようにする。
+  const stopCalculation = message => {
+    lastCalcResult=null;
+
+    const noResult=document.getElementById('noResultMsg');
+    const resultWrapper=document.getElementById('resultAreaWrapper');
+
+    if(noResult){
+      noResult.textContent='入力内容を確認し、もう一度計算してください。';
+      noResult.classList.remove('hidden');
+    }
+    if(resultWrapper) resultWrapper.classList.add('hidden');
+
+    const annualWrapper=document.getElementById('annualPlanWrapper');
+    const annualMsg=document.getElementById('noAnnualMsg');
+
+    if(annualWrapper) annualWrapper.classList.add('hidden');
+    if(annualMsg){
+      annualMsg.textContent='入力内容を確認し、もう一度計算してください。';
+      annualMsg.classList.remove('hidden');
+    }
+
+    showToast('⚠️ '+message, 5000);
+  };
+
+  if(!incomeResult.ok){
+    stopCalculation(incomeResult.message);
+    return;
+  }
+
+  // 収入比と残額は、手当を差し引いた後の月収を使用する。
+  const hIncome=incomeResult.hIncome;
+  const wIncome=incomeResult.wIncome;
+
   const hSummerIncome=parseFloat(document.getElementById('husbandSummerIncome').value)||0;
   const wSummerIncome=parseFloat(document.getElementById('wifeSummerIncome').value)||0;
   const hWinterIncome=parseFloat(document.getElementById('husbandWinterIncome').value)||0;
   const wWinterIncome=parseFloat(document.getElementById('wifeWinterIncome').value)||0;
-  if(hIncome+wIncome<=0){showToast('⚠️ 夫婦どちらかの収入を入力してください。');return;}
-  const fd=getFormData();
+
+  if(hIncome+wIncome<=0){
+    stopCalculation('手当差し引き後の夫婦の月収を確認してください。');
+    return;
+  }
+
   const res=calcRatios(hIncome,wIncome,fd.rows,hSummerIncome,wSummerIncome,hWinterIncome,wWinterIncome);
   const subs=calcSubs(fd.subs,res.hRatio,res.hSummerRatio,res.hWinterRatio);
   const ins=calcIns(fd.ins,res.hRatio,res.hSummerRatio,res.hWinterRatio);
@@ -3048,8 +3215,18 @@ function calculate(autoSwitch=true){
 
   document.getElementById('husbandBar').style.width=(res.hRatio*100)+'%';
   document.getElementById('wifeBar').style.width=((1-res.hRatio)*100)+'%';
-  document.getElementById('husbandRatioLabel').textContent=`夫 ${(res.hRatio*100).toFixed(1)}%（${fmt(hIncome)}）`;
-  document.getElementById('wifeRatioLabel').textContent=`妻 ${((1-res.hRatio)*100).toFixed(1)}%（${fmt(wIncome)}）`;
+  const hIncomeLabel=incomeResult.deductFrom==='h'
+    ? '手当差引後'
+    : '月収';
+  const wIncomeLabel=incomeResult.deductFrom==='w'
+    ? '手当差引後'
+    : '月収';
+
+  document.getElementById('husbandRatioLabel').textContent=
+    `夫 ${(res.hRatio*100).toFixed(1)}%（${hIncomeLabel} ${fmt(hIncome)}）`;
+  document.getElementById('wifeRatioLabel').textContent=
+    `妻 ${((1-res.hRatio)*100).toFixed(1)}%（${wIncomeLabel} ${fmt(wIncome)}）`;
+
 
   const tbody=document.getElementById('resultBody');tbody.innerHTML='';
   let grandMonthly=0;
@@ -3156,6 +3333,17 @@ function calculate(autoSwitch=true){
 
   document.getElementById('remainH').textContent=fmt(hIncome-grandH);
   document.getElementById('remainW').textContent=fmt(wIncome-grandW);
+
+  document.getElementById('remainHLabel').textContent=
+    incomeResult.deductFrom==='h'
+      ? '手当差引後の残額：'
+      : '手取り後の残額：';
+
+  document.getElementById('remainWLabel').textContent=
+    incomeResult.deductFrom==='w'
+      ? '手当差引後の残額：'
+      : '手取り後の残額：';
+
 
   if(subs.mDetails.length>0 || subs.yDetails.length>0){
     document.getElementById('res-sub').classList.remove('hidden');
@@ -3699,15 +3887,78 @@ async function loadHistoryList(){
     const entries=Object.entries(data).sort((a,b)=>(b[1].savedAt||0)-(a[1].savedAt||0));
     el.innerHTML='';
     entries.forEach(([key,record])=>{
-      const hI=parseFloat(record.h)||0,wI=parseFloat(record.w)||0,tot=hI+wI;
+            const incomeResult=getIncomesAfterAllowance(record, false);
+
+      if(!incomeResult.ok){
+        // 計算できない履歴も、選択・詳細確認・復元の操作は残す。
+        const div=document.createElement('div');
+        div.className='history-item';
+
+        const top=document.createElement('div');
+        top.className='history-item-top';
+
+        const checkbox=document.createElement('input');
+        checkbox.type='checkbox';
+        checkbox.className='history-checkbox';
+        checkbox.dataset.key=key;
+        checkbox.addEventListener('change', updateSelectedCount);
+
+        const title=document.createElement('span');
+        title.className='history-item-title';
+        title.textContent='📅 '+(record.label||'履歴');
+
+        top.appendChild(checkbox);
+        top.appendChild(title);
+        div.appendChild(top);
+
+        const warning=document.createElement('div');
+        warning.className='history-item-meta';
+        warning.textContent='⚠️ 計算できません：'+incomeResult.message;
+        div.appendChild(warning);
+
+        const buttons=document.createElement('div');
+        buttons.className='history-item-btns';
+
+        const detailButton=document.createElement('button');
+        detailButton.className='btn-detail';
+        detailButton.textContent='📋 詳細を見る';
+        detailButton.addEventListener('click', ()=>showHistoryDetail(key));
+
+        const restoreButton=document.createElement('button');
+        restoreButton.className='btn-warning';
+        restoreButton.textContent='↩ 復元して入力に反映';
+        restoreButton.addEventListener('click', ()=>restoreHistory(key));
+
+        buttons.appendChild(detailButton);
+        buttons.appendChild(restoreButton);
+        div.appendChild(buttons);
+
+        el.appendChild(div);
+        return;
+      }
+
+      const hI=incomeResult.hIncome;
+      const wI=incomeResult.wIncome;
+      const tot=hI+wI;
       const hP=tot>0?((hI/tot)*100).toFixed(1):'--',wP=tot>0?((wI/tot)*100).toFixed(1):'--';
       const rc=(record.rows||[]).filter(r=>parseFloat(r.amount)>0).length;
       const sc=(record.subs||[]).filter(s=>parseFloat(s.amount)>0).length;
       const ic=(record.ins||[]).filter(i=>parseFloat(i.amount)>0).length;
-      const res2=calcRatios(hI,wI,record.rows||[]);
-      const sub2=calcSubs(record.subs||[],res2.hRatio);
-      const ins2=calcIns(record.ins||[],res2.hRatio);
-      const sav2=calcSavs(res2.hRatio,record.savs||[]);
+      const res2=calcRatios(
+        hI,wI,record.rows||[],
+        parseFloat(record.hSummer)||0,parseFloat(record.wSummer)||0,
+        parseFloat(record.hWinter)||0,parseFloat(record.wWinter)||0
+      );
+      const sub2=calcSubs(
+        record.subs||[],res2.hRatio,res2.hSummerRatio,res2.hWinterRatio
+      );
+      const ins2=calcIns(
+        record.ins||[],res2.hRatio,res2.hSummerRatio,res2.hWinterRatio
+      );
+      const sav2=calcSavs(
+        res2.hRatio,record.savs||[],res2.hSummerRatio,res2.hWinterRatio
+      );
+
       const gH=res2.totalH+sub2.mH+ins2.insH+sav2.mH,gW=res2.totalW+sub2.mW+ins2.insW+sav2.mW;
 
       const savedStr=record.savedAtStr||'';
@@ -3719,7 +3970,8 @@ async function loadHistoryList(){
         </div>
         <div class="history-item-meta">保存日時：${savedStr}　夫 ${fmt(hI)}（${hP}%）／妻 ${fmt(wI)}（${wP}%）／費用${rc}件・サブスク${sc}件・保険${ic}件</div>
         <div class="history-summary">
-          <div class="hs-item"><div class="hs-label">月々合計</div><div class="hs-value">${fmt(res2.totalMonthly+sub2.mTotal+ins2.insTotal)}</div></div>
+         <div class="hs-item"><div class="hs-label">月々合計</div><div class="hs-value">${fmt(res2.totalMonthly+sub2.mTotal+ins2.insTotal+sav2.mTotal)}</div></div>
+
           <div class="hs-item"><div class="hs-label">夫の最終負担</div><div class="hs-value husband-amount">${fmt(gH)}</div></div>
           <div class="hs-item"><div class="hs-label">妻の最終負担</div><div class="hs-value wife-amount">${fmt(gW)}</div></div>
         </div>
@@ -3740,11 +3992,31 @@ async function showHistoryDetail(key){
   try{
     const record=await fbGet(`${HISTORY_PATH}/${key}`);
     if(!record){showToast('データが見つかりませんでした');return;}
-    const hI=parseFloat(record.h)||0,wI=parseFloat(record.w)||0;
-    const res=calcRatios(hI,wI,record.rows||[]);
-    const sub=calcSubs(record.subs||[],res.hRatio);
-    const ins=calcIns(record.ins||[],res.hRatio);
-    const sav=calcSavs(res.hRatio,record.savs||[]);
+        const incomeResult=getIncomesAfterAllowance(record, false);
+
+    if(!incomeResult.ok){
+      showToast('⚠️ 履歴の設定を確認してください：'+incomeResult.message, 5000);
+      return;
+    }
+
+    const hI=incomeResult.hIncome;
+    const wI=incomeResult.wIncome;
+
+    const res=calcRatios(
+      hI,wI,record.rows||[],
+      parseFloat(record.hSummer)||0,parseFloat(record.wSummer)||0,
+      parseFloat(record.hWinter)||0,parseFloat(record.wWinter)||0
+    );
+    const sub=calcSubs(
+      record.subs||[],res.hRatio,res.hSummerRatio,res.hWinterRatio
+    );
+    const ins=calcIns(
+      record.ins||[],res.hRatio,res.hSummerRatio,res.hWinterRatio
+    );
+    const sav=calcSavs(
+      res.hRatio,record.savs||[],res.hSummerRatio,res.hWinterRatio
+    );
+
     document.getElementById('detailModalTitle').textContent=`📋 ${record.label} の詳細`;
     let html=`<p style="font-size:0.82rem;color:#888;margin-bottom:12px;">保存日時：${record.savedAtStr||'—'}　夫 ${fmt(hI)} / 妻 ${fmt(wI)}</p>`;
 
@@ -3812,11 +4084,30 @@ async function compareHistory(key){
   if(!lastCalcResult){showToast('先に「⚡ 計算する」を押してから比較してください');return;}
   try{
     const past=await fbGet(`${HISTORY_PATH}/${key}`);if(!past){showToast('データが見つかりませんでした');return;}
-    const pHI=parseFloat(past.h)||0,pWI=parseFloat(past.w)||0;
-    const pRes=calcRatios(pHI,pWI,past.rows||[]);
-    const pSubs=calcSubs(past.subs||[],pRes.hRatio);
-    const pIns=calcIns(past.ins||[],pRes.hRatio);
-    const pSavs=calcSavs(pRes.hRatio,past.savs||[]);
+        const pIncomeResult=getIncomesAfterAllowance(past, false);
+
+    if(!pIncomeResult.ok){
+      showToast('⚠️ 履歴の設定を確認してください：'+pIncomeResult.message, 5000);
+      return;
+    }
+
+    const pHI=pIncomeResult.hIncome;
+    const pWI=pIncomeResult.wIncome;
+    const pRes=calcRatios(
+      pHI,pWI,past.rows||[],
+      parseFloat(past.hSummer)||0,parseFloat(past.wSummer)||0,
+      parseFloat(past.hWinter)||0,parseFloat(past.wWinter)||0
+    );
+    const pSubs=calcSubs(
+      past.subs||[],pRes.hRatio,pRes.hSummerRatio,pRes.hWinterRatio
+    );
+    const pIns=calcIns(
+      past.ins||[],pRes.hRatio,pRes.hSummerRatio,pRes.hWinterRatio
+    );
+    const pSavs=calcSavs(
+      pRes.hRatio,past.savs||[],pRes.hSummerRatio,pRes.hWinterRatio
+    );
+
     const cur=lastCalcResult;
     const curGH=cur.totalH+cur.subs.mH+cur.ins.insH+(cur.savs?cur.savs.mH:0),curGW=cur.totalW+cur.subs.mW+cur.ins.insW+(cur.savs?cur.savs.mW:0);
     const pGH=pRes.totalH+pSubs.mH+pIns.insH+pSavs.mH,pGW=pRes.totalW+pSubs.mW+pIns.insW+pSavs.mW;
@@ -3839,8 +4130,12 @@ async function compareHistory(key){
     });
     document.getElementById('compareContent').innerHTML=html;
     document.getElementById('compareCard').classList.remove('hidden');
-    switchTab('result');
-    setTimeout(()=>document.getElementById('compareCard').scrollIntoView({behavior:'smooth'}),100);
+    switchTab('history');
+    setTimeout(
+      ()=>document.getElementById('compareCard').scrollIntoView({behavior:'smooth'}),
+      100
+    );
+
   }catch(e){showToast('❌ 比較に失敗しました');}
 }
 
